@@ -72,7 +72,7 @@ namespace CupheadLanCoop
             if (matches > 1 && !ambiguous)
                 Log("Reconnect matches multiple devices, waiting for an exact match", previous);
             ambiguous = matches > 1;
-            if (matches != 1) return;
+            if (matches != 1) { retrying = null; retryAt = 0; return; }
             if (!ReferenceEquals(replacement, retrying))
             {
                 retrying = replacement;

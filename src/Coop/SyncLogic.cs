@@ -137,6 +137,38 @@ namespace CupheadLanCoop
         }
     }
 
+    // Deterministic frame countdown replacement for gameplay AudioManager.CheckIfPlaying loops
+    // (such as Dr. Kahl's Robot magnetArmsIntro_cr), avoiding audio-hardware DSP timing drift between PCs.
+    public sealed class DetAudioWait
+    {
+        const float FallbackSeconds = 1f;
+        readonly Dictionary<object, int> remaining = new Dictionary<object, int>();
+
+        public static int FramesForSeconds(float seconds)
+        {
+            if (float.IsNaN(seconds) || float.IsInfinity(seconds) || seconds <= 0f) seconds = FallbackSeconds;
+            int frames = (int)Math.Round(seconds * 60.0);
+            return frames < 1 ? 1 : frames;
+        }
+
+        public bool Step(object coroutine, float clipSeconds)
+        {
+            if (coroutine == null) return false;
+            int left;
+            if (!remaining.TryGetValue(coroutine, out left))
+                left = FramesForSeconds(clipSeconds);
+            if (left <= 0)
+            {
+                remaining.Remove(coroutine);
+                return false;
+            }
+            remaining[coroutine] = left - 1;
+            return true;
+        }
+
+        public void Reset() { remaining.Clear(); }
+    }
+
     public static class IpUtil
     {
         const string Allowed = "0123456789.:";

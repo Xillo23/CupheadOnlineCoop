@@ -13,7 +13,7 @@ namespace CupheadLanCoop
     [BepInPlugin("it.cupheadlan.coop", "Cuphead LAN Co-op (lockstep)", Version)]
     public sealed class CoopPlugin : BaseUnityPlugin
     {
-        public const string Version = "0.2.3";
+        public const string Version = "0.2.4";
         public static int Port = 28147, DiscoveryPort = 28148, InputDelay;
         public static string PlayerName = "Giocatore";
         public static bool TestNoSave, DumpUi;

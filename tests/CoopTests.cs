@@ -230,6 +230,21 @@ static class CoopTests
         while (w1s.Step(dt60) && f1 < 200) f1++;
         Check(f1 >= 59 && f1 <= 60, "detwait 1s frame count " + f1);
 
+        // DetAudioWait: fixed frame count from clip length, safe fallback on missing/NaN, independent coroutines, reset.
+        Check(DetAudioWait.FramesForSeconds(0.5f) == 30 && DetAudioWait.FramesForSeconds(0f) == 60 && DetAudioWait.FramesForSeconds(float.NaN) == 60, "detaudio frames");
+        DetAudioWait aw = new DetAudioWait();
+        object coroA = new object(), coroB = new object();
+        int awA = 0;
+        while (aw.Step(coroA, 0.25f) && awA < 100) awA++;
+        Check(awA == 15, "detaudio 0.25s = 15 frames");
+        Check(aw.Step(coroB, 0.05f) && aw.Step(coroB, 0.05f) && aw.Step(coroB, 0.05f) && !aw.Step(coroB, 0.05f), "detaudio 0.05s = 3 frames");
+        Check(!aw.Step(null, 1f), "detaudio null coroutine");
+        Check(aw.Step(coroA, 0.1f), "detaudio restarts after completion");
+        aw.Reset();
+        int awAfterReset = 0;
+        while (aw.Step(coroA, 0.1f) && awAfterReset < 100) awAfterReset++;
+        Check(awAfterReset == 6, "detaudio reset clears partial countdown");
+
         Console.WriteLine((failures == 0 ? "PASS " : "FAIL ") + (checks - failures) + "/" + checks + " controlli coop");
         return failures == 0 ? 0 : 1;
     }

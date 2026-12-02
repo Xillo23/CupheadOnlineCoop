@@ -75,6 +75,10 @@ namespace CupheadLanCoop
                 Session.End(""); // back to the title on both PCs at the same lockstep frame: natural end
             else if (Lockstep.Active)
             {
+                // Capture prevScene BEFORE LoadingEntryBarrier increments loadSeq and enters free frames,
+                // so objects spawned by the outgoing scene during AlignPhase never burn ReseededFor.
+                prevScene = SceneManager.GetActiveScene();
+                hasPrevScene = true;
                 Session.LoadingEntryBarrier();
                 Lockstep.EnterLoading();
                 for (int i = 0; i < 3; i++) { Determinism.AlignPhase(); yield return null; }
@@ -82,8 +86,6 @@ namespace CupheadLanCoop
                 yield return null; // timeScale is 1 again before the scene can activate
             }
             bool iconDone = false;
-            prevScene = SceneManager.GetActiveScene();
-            hasPrevScene = true;
             l.StartCoroutine(Call(l, loadCr));
             l.StartCoroutine(Then(Call(l, iconInCr), delegate { iconDone = true; }));
             yield return l.StartCoroutine(Gate(1, delegate { return iconDone && (bool)doneLoading.GetValue(l); }));
@@ -126,7 +128,7 @@ namespace CupheadLanCoop
         static Scene prevScene;
         static bool hasPrevScene;
 
-        public static void Reset() { hasPrevScene = false; }
+        public static void Reset() { hasPrevScene = false; Determinism.ResetAudioWaits(); }
 
         // Keep Level.start*_cr intro delay independent of disk load speed (iconFadeIn_cr mutates EndTransitionDelay,
         // and startPlatforming_cr reads it after WaitForEndOfFrame).
@@ -164,6 +166,7 @@ namespace CupheadLanCoop
                 if (scene.name == "scene_load_helper") hasPrevScene = false;
                 if (!Lockstep.Active || Lockstep.Running || scene.name != SceneLoader.SceneName) return;
                 hasPrevScene = false;
+                Determinism.ResetAudioWaits();
                 Session.ActivationBarrier(scene.name);
             }
             catch (Exception ex)

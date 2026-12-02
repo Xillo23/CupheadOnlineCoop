@@ -11,15 +11,16 @@ namespace CupheadLanCoop
     internal static class RngIsolation
     {
         // Whole cosmetic types (all nested types recursively included).
+        // Subclasses of ScrollingSpriteSpawner and non-damaging Effect are discovered automatically below
+        // so base game + DLC cosmetic spawners/FX stay isolated without per-level lists.
         static readonly string[] CosmeticTypes = {
             "ChromaticAberrationFilmGrain",
             "AudioManagerComponent",
             "AudioManager",
-            "ScrollingSpriteSpawner",
             "FlyingBlimpLevelScrollingSpriteSpawnerBase",
             "BaronessLevelForegroundChange",
-            "RobotLevelScrollingSprite",
-            "EffectLayerRotationRandomizer"
+            "EffectLayerRotationRandomizer",
+            "FlyingMermaidLevelSeahorseSpray"
         };
 
         // Audio and visual coroutines on classes that also have gameplay logic.
@@ -27,7 +28,10 @@ namespace CupheadLanCoop
             new string[] { "AbstractPlatformingLevelEnemy", "idle_audio_delayer_cr" },
             new string[] { "MausoleumLevelGhostBase", "idle_sound_cr" },
             new string[] { "DicePalaceMainLevelKingDice", "kd_laugh_cr" },
-            new string[] { "ForestPlatformingLevelMushroomProjectile", "trail_cr" }
+            new string[] { "ForestPlatformingLevelMushroomProjectile", "trail_cr" },
+            new string[] { "RobotLevelRobotBodyPart", "death_effects_cr" },
+            new string[] { "DicePalaceRabbitLevelRabbit", "idle_voice_sfx_cr" },
+            new string[] { "DicePalaceMainLevelCard", "rising_hearts_cr" }
         };
 
         static UnityEngine.Random.State cosmetic;
@@ -38,6 +42,7 @@ namespace CupheadLanCoop
             HarmonyMethod pre = new HarmonyMethod(typeof(RngIsolation).GetMethod("Pre", BindingFlags.Static | BindingFlags.NonPublic));
             HarmonyMethod fin = new HarmonyMethod(typeof(RngIsolation).GetMethod("Finalizer", BindingFlags.Static | BindingFlags.NonPublic));
             Assembly asm = typeof(PlayerData).Assembly;
+            HashSet<MethodInfo> seen = new HashSet<MethodInfo>();
             int patched = 0;
 
             foreach (string name in CosmeticTypes)
@@ -47,7 +52,25 @@ namespace CupheadLanCoop
                 List<Type> types = new List<Type>();
                 CollectTypes(t, types);
                 foreach (Type type in types)
-                    patched += PatchType(h, type, pre, fin, missing);
+                    patched += PatchType(h, type, pre, fin, missing, seen);
+            }
+
+            // Automatically isolate all ScrollingSpriteSpawner subclasses and pure cosmetic Effect subclasses
+            // across the entire base game and DLC (excluding any Effect subclass with damage/parry logic).
+            Type spawnerBase = typeof(ScrollingSpriteSpawner);
+            Type effectBase = typeof(Effect);
+            Type parryEffectBase = asm.GetType("AbstractParryEffect", false);
+            foreach (Type t in asm.GetTypes())
+            {
+                if (t.IsNested || t.IsAbstract || t.ContainsGenericParameters) continue;
+                bool isSpawner = spawnerBase.IsAssignableFrom(t);
+                bool isCosmeticEffect = t != effectBase && effectBase.IsAssignableFrom(t) &&
+                    (parryEffectBase == null || !parryEffectBase.IsAssignableFrom(t)) && !HasDamageField(t);
+                if (!isSpawner && !isCosmeticEffect) continue;
+                List<Type> types = new List<Type>();
+                CollectTypes(t, types);
+                foreach (Type type in types)
+                    patched += PatchType(h, type, pre, fin, missing, seen);
             }
 
             foreach (string[] pair in CosmeticCoroutines)
@@ -59,7 +82,7 @@ namespace CupheadLanCoop
                 int found = 0;
                 foreach (Type type in types)
                     if (type.Name.IndexOf(pair[1], StringComparison.Ordinal) >= 0)
-                        found += PatchType(h, type, pre, fin, missing);
+                        found += PatchType(h, type, pre, fin, missing, seen);
                 if (found == 0) missing.Add("isolamento Random " + pair[0] + "." + pair[1]);
                 else patched += found;
             }
@@ -72,9 +95,19 @@ namespace CupheadLanCoop
             {
                 MethodInfo effect = AccessTools.DeclaredMethod(typeof(Effect), "Initialize", parameters);
                 if (effect == null) missing.Add("isolamento Random Effect.Initialize (" + parameters.Length + " args)");
-                else if (PatchMethod(h, effect, pre, fin, missing)) patched++;
+                else if (seen.Add(effect) && PatchMethod(h, effect, pre, fin, missing)) patched++;
             }
             CoopPlugin.Log("Isolamento Random: " + patched + " metodi cosmetici/audio isolati");
+        }
+
+        static bool HasDamageField(Type t)
+        {
+            for (Type cur = t; cur != null && cur != typeof(Effect); cur = cur.BaseType)
+            {
+                foreach (FieldInfo f in cur.GetFields(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                    if (f.FieldType == typeof(DamageDealer) || f.FieldType == typeof(DamageReceiver)) return true;
+            }
+            return false;
         }
 
         static void CollectTypes(Type t, List<Type> list)
@@ -84,14 +117,14 @@ namespace CupheadLanCoop
                 CollectTypes(nested, list);
         }
 
-        static int PatchType(Harmony h, Type type, HarmonyMethod pre, HarmonyMethod fin, List<string> missing)
+        static int PatchType(Harmony h, Type type, HarmonyMethod pre, HarmonyMethod fin, List<string> missing, HashSet<MethodInfo> seen)
         {
             int count = 0;
             if (type.ContainsGenericParameters) return 0;
             foreach (MethodInfo m in type.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
             {
                 if (m.IsAbstract || m.ContainsGenericParameters || m.GetMethodBody() == null || !UsesRandom(m)) continue;
-                if (PatchMethod(h, m, pre, fin, missing)) count++;
+                if (seen.Add(m) && PatchMethod(h, m, pre, fin, missing)) count++;
             }
             return count;
         }

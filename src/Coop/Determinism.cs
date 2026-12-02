@@ -23,13 +23,64 @@ namespace CupheadLanCoop
         static int savedCapture, savedVSync, savedTarget;
         static float savedFixed, savedTimeScale;
         static ConstructorInfo wfsCtor;
-        static MethodInfo waitSecondsMethod;
+        static MethodInfo waitSecondsMethod, checkIfPlayingMethod, waitAudioClipMethod;
+        static FieldInfo audioDictField;
+        static MethodInfo soundGroupClipLength;
         static PropertyInfo pathEnemyCollider, pathEnemyRenderer;
+        static readonly DetAudioWait audioWait = new DetAudioWait();
+        static readonly Dictionary<string, float> audioClipLengths = new Dictionary<string, float>();
 
         public static object WaitSeconds(float seconds)
         {
             if (!Lockstep.Active) return new WaitForSeconds(seconds);
             return new DetWaitForSeconds(seconds);
+        }
+
+        public static void ResetAudioWaits()
+        {
+            audioWait.Reset();
+            audioClipLengths.Clear();
+        }
+
+        public static bool WaitAudioClip(string key, object coroutine)
+        {
+            if (!Lockstep.Active) return AudioManager.CheckIfPlaying(key);
+            return audioWait.Step(coroutine, GetClipLength(key));
+        }
+
+        static float GetClipLength(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return 0f;
+            string low = key.ToLowerInvariant();
+            float cached;
+            if (audioClipLengths.TryGetValue(low, out cached)) return cached;
+            float len = 0f;
+            try
+            {
+                if (audioDictField == null)
+                    audioDictField = typeof(AudioManagerComponent).GetField("dict", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (audioDictField != null)
+                {
+                    AudioManagerComponent[] comps = UnityEngine.Object.FindObjectsOfType<AudioManagerComponent>();
+                    for (int i = 0; i < comps.Length; i++)
+                    {
+                        IDictionary dict = audioDictField.GetValue(comps[i]) as IDictionary;
+                        if (dict == null || !dict.Contains(low)) continue;
+                        object group = dict[low];
+                        if (group == null) continue;
+                        if (soundGroupClipLength == null)
+                            soundGroupClipLength = group.GetType().GetMethod("ClipLength", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        if (soundGroupClipLength != null)
+                        {
+                            float l = (float)soundGroupClipLength.Invoke(group, null);
+                            if (l > 0f) { len = l; break; }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) { CoopPlugin.Log("ClipLength " + low + ": " + ex.Message); }
+            audioClipLengths[low] = len;
+            return len;
         }
 
         public static void InstallTranspilers(Harmony h, List<string> missing)
@@ -39,6 +90,50 @@ namespace CupheadLanCoop
             Transpile(h, missing, AccessTools.Method(typeof(DialogueriTween), "UpdatePercentage"), "DialogueriTween.UpdatePercentage");
             InstallWaitForSeconds(h, missing);
             InstallPathEnemyCollider(h, missing);
+            InstallRobotMagnetAudio(h, missing);
+        }
+
+        static void InstallRobotMagnetAudio(Harmony h, List<string> missing)
+        {
+            checkIfPlayingMethod = typeof(AudioManager).GetMethod("CheckIfPlaying", BindingFlags.Static | BindingFlags.Public, null, new Type[] { typeof(string) }, null);
+            waitAudioClipMethod = typeof(Determinism).GetMethod("WaitAudioClip", BindingFlags.Static | BindingFlags.Public);
+            MethodInfo target = null;
+            foreach (Type nt in typeof(RobotLevelRobotChest).GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic))
+                if (nt.Name.IndexOf("magnetArmsIntro_cr", StringComparison.Ordinal) >= 0)
+                {
+                    target = nt.GetMethod("MoveNext", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                    if (target != null) break;
+                }
+            if (checkIfPlayingMethod == null || waitAudioClipMethod == null || target == null)
+            {
+                missing.Add("RobotLevelRobotChest.magnetArmsIntro_cr (audio wait)");
+                return;
+            }
+            try
+            {
+                h.Patch(target, null, null, new HarmonyMethod(typeof(Determinism).GetMethod("AudioCheckTranspiler", BindingFlags.Static | BindingFlags.NonPublic)), null, null);
+            }
+            catch (Exception ex) { missing.Add("RobotLevelRobotChest.magnetArmsIntro_cr (" + ex.Message + ")"); }
+        }
+
+        static IEnumerable<CodeInstruction> AudioCheckTranspiler(IEnumerable<CodeInstruction> instructions)
+        {
+            foreach (CodeInstruction inst in instructions)
+            {
+                if ((inst.opcode == OpCodes.Call || inst.opcode == OpCodes.Callvirt) && inst.operand as MethodInfo == checkIfPlayingMethod)
+                {
+                    CodeInstruction loadThis = new CodeInstruction(OpCodes.Ldarg_0);
+                    if (inst.labels.Count > 0)
+                    {
+                        loadThis.labels.AddRange(inst.labels);
+                        inst.labels.Clear();
+                    }
+                    yield return loadThis;
+                    inst.opcode = OpCodes.Call;
+                    inst.operand = waitAudioClipMethod;
+                }
+                yield return inst;
+            }
         }
 
         static void InstallWaitForSeconds(Harmony h, List<string> missing)
@@ -177,6 +272,7 @@ namespace CupheadLanCoop
 
         public static void Restore()
         {
+            ResetAudioWaits();
             if (!applied) return;
             applied = false;
             Time.captureFramerate = savedCapture;

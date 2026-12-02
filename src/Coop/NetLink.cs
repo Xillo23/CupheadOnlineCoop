@@ -57,6 +57,7 @@ namespace CupheadLanCoop
             client.ReceiveBufferSize = 1 << 20;
             client.SendBufferSize = 1 << 20;
             stream = c.GetStream();
+            stream.WriteTimeout = SendTimeoutMs;
             Remote = c.Client.RemoteEndPoint.ToString();
             Thread t = new Thread(ReceiveLoop);
             t.IsBackground = true;
