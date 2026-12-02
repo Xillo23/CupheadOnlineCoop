@@ -66,14 +66,15 @@ namespace CupheadLanCoop
             mine.Remove(k); theirs.Remove(k);
             Checked++;
             if (a == b) { hardTracker.OnMatch(); return; }
-            Mismatches++;
             bool fatalHp;
             DesyncKind kind = DesyncClassifier.Classify(a, b, out fatalHp);
+            if (kind == DesyncKind.None) { hardTracker.OnMatch(); return; }
+            Mismatches++;
             CoopPlugin.Log("DESYNC (" + kind + ") epoch=" + (k >> 32) + " frame=" + (int)k + "\n  locale: " + a + "\n  remoto: " + b);
             if (RandomTrace.Enabled)
                 CoopPlugin.Log("TRACCIA frame " + (int)k + ": " + RandomTrace.Dump(k) + "\n  frame precedente: " + RandomTrace.Dump(k - 1));
             if (hardTracker.OnMismatch(kind, fatalHp)) Session.OnHardDesync();
-            else Session.OnDesync();
+            else if (kind == DesyncKind.Soft) Session.OnDesync();
         }
 
         static string Describe()

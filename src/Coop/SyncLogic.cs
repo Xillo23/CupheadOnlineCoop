@@ -11,7 +11,9 @@ namespace CupheadLanCoop
     // Detail format: "f=1560 fx=1560 sc=scene_level_mouse rng=386b8384 p1=439f1556,c37f7899,hp3,sm41f9666c p2=..."
     public static class DesyncClassifier
     {
-        const float HardPosThresholdSq = 25f * 25f;
+        // The same position can differ by a few float steps across Unity runs.
+        const float PositionRoundingToleranceSq = 0.01f * 0.01f;
+        const float HardPositionThresholdSq = 25f * 25f;
 
         sealed class PlayerSnap
         {
@@ -35,26 +37,28 @@ namespace CupheadLanCoop
             Snap a = Parse(localDetail), b = Parse(remoteDetail);
             if (a.Scene != b.Scene || a.Fx != b.Fx) return DesyncKind.Hard;
             bool p1Fatal, p2Fatal;
-            bool p1Hard = PlayerHardDiff(a.P1, b.P1, out p1Fatal);
-            bool p2Hard = PlayerHardDiff(a.P2, b.P2, out p2Fatal);
+            DesyncKind p1 = ComparePlayer(a.P1, b.P1, out p1Fatal);
+            DesyncKind p2 = ComparePlayer(a.P2, b.P2, out p2Fatal);
             fatalHpMismatch = p1Fatal || p2Fatal;
-            if (p1Hard || p2Hard) return DesyncKind.Hard;
-            return DesyncKind.Soft;
+            if (p1 == DesyncKind.Hard || p2 == DesyncKind.Hard) return DesyncKind.Hard;
+            if (p1 == DesyncKind.Soft || p2 == DesyncKind.Soft || a.Rng != b.Rng) return DesyncKind.Soft;
+            return DesyncKind.None;
         }
 
-        static bool PlayerHardDiff(PlayerSnap a, PlayerSnap b, out bool fatalHp)
+        static DesyncKind ComparePlayer(PlayerSnap a, PlayerSnap b, out bool fatalHp)
         {
             fatalHp = false;
-            if (a.Present != b.Present) { fatalHp = true; return true; }
-            if (!a.Present) return false;
+            if (a.Present != b.Present) { fatalHp = true; return DesyncKind.Hard; }
+            if (!a.Present) return DesyncKind.None;
             if (a.Hp != b.Hp)
             {
                 if ((a.Hp == 0 && b.Hp > 0) || (b.Hp == 0 && a.Hp > 0)) fatalHp = true;
-                return true;
+                return DesyncKind.Hard;
             }
             float dx = a.X - b.X, dy = a.Y - b.Y;
-            if (float.IsNaN(dx) || float.IsNaN(dy) || dx * dx + dy * dy > HardPosThresholdSq) return true;
-            return false;
+            float distanceSq = dx * dx + dy * dy;
+            if (float.IsNaN(distanceSq) || distanceSq > HardPositionThresholdSq) return DesyncKind.Hard;
+            return distanceSq > PositionRoundingToleranceSq || a.Sm != b.Sm ? DesyncKind.Soft : DesyncKind.None;
         }
 
         static Snap Parse(string detail)

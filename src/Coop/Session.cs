@@ -22,7 +22,9 @@ namespace CupheadLanCoop
 
     internal static class Session
     {
-        public const int Protocol = 1;
+        public const int Protocol = 2;
+        const int InitialPingTimeoutMs = 1500;
+        const int MaxScenePingAgeMs = 3000;
         public static CoopState State { get; private set; }
         public static bool IsHost { get; private set; }
         public static string PeerName = "", Error = "", Notice = "";
@@ -46,12 +48,16 @@ namespace CupheadLanCoop
         static LanDiscovery discovery;
         static bool welcomed;
         static readonly Stopwatch clock = Stopwatch.StartNew();
-        static long lastPing;
+        static long lastPing = -1, peerAcceptedAt, lastRttAt = -1;
+        static bool pingOutstanding;
         static double rttAverage = -1;
+        static readonly double[] initialRtts = new double[3];
+        static readonly RecentRtt recentRtt = new RecentRtt();
+        static int initialRttCount;
         static int seed, loadSeq, resyncs, hardResyncEpoch = -1;
         static readonly Dictionary<int, PeerLoadInfo> peerDataHash = new Dictionary<int, PeerLoadInfo>();
         static readonly Dictionary<int, string> peerDataFix = new Dictionary<int, string>();
-        static int peerArrived = -1;
+        static int peerArrived = -1, peerArrivedDelay, nextSceneDelay;
         static int savedLanguage = -1;
         static bool savedRotate;
         static List<KeyValuePair<string, string>> fingerprint;
@@ -134,6 +140,11 @@ namespace CupheadLanCoop
             PeerName = "";
             PingMs = -1;
             rttAverage = -1;
+            lastPing = -1;
+            lastRttAt = -1;
+            recentRtt.Clear();
+            pingOutstanding = false;
+            initialRttCount = 0;
             hostWaitSlot = -1;
             if (State != CoopState.InGame) { State = CoopState.Idle; Determinism.Background(false); }
         }
@@ -148,20 +159,30 @@ namespace CupheadLanCoop
             }
             Pump();
             if (State == CoopState.InGame) TryEnterPending();
-            if (HostWaiting && PeerReady && !SceneLoader.CurrentlyLoading)
-            {
-                int slot = hostWaitSlot;
-                hostWaitSlot = -1;
-                HostStart(slot, hostWaitMugman);
-            }
+            if (HostWaiting && PeerReady && !AwaitingInitialPing && !SceneLoader.CurrentlyLoading)
+                HostStart(hostWaitSlot, hostWaitMugman);
             if (HostWaiting && !IsHost) hostWaitSlot = -1;
-            if (link != null && (State == CoopState.Connected || State == CoopState.InGame) && clock.ElapsedMilliseconds - lastPing > 1000)
-            {
-                lastPing = clock.ElapsedMilliseconds;
-                long now = lastPing;
-                link.Send(Msg.Ping, Msg.Build(delegate(BinaryWriter w) { w.Write(now); }));
-            }
+            if (link != null && (State == CoopState.Connected || State == CoopState.InGame) &&
+                (!IsHost || State != CoopState.Connected || !AwaitingInitialPing) &&
+                (lastPing < 0 || clock.ElapsedMilliseconds - lastPing > 1000)) SendPing();
             CoopPlugin.AutoTestTick();
+        }
+
+        static void SendPing()
+        {
+            lastPing = clock.ElapsedMilliseconds;
+            pingOutstanding = true;
+            long sentAt = lastPing;
+            link.Send(Msg.Ping, Msg.Build(delegate(BinaryWriter w) { w.Write(sentAt); }));
+        }
+
+        static bool AwaitingInitialPing
+        {
+            get
+            {
+                return CoopPlugin.InputDelay <= 0 && initialRttCount < initialRtts.Length &&
+                    clock.ElapsedMilliseconds - peerAcceptedAt < InitialPingTimeoutMs;
+            }
         }
 
         public static void Pump()
@@ -226,15 +247,34 @@ namespace CupheadLanCoop
                         break;
                     }
                 case Msg.DataFix: { int seq = r.ReadInt32(); peerDataFix[seq] = r.ReadString(); break; }
-                case Msg.Arrive: peerArrived = Math.Max(peerArrived, r.ReadInt32()); break;
+                case Msg.Arrive:
+                    {
+                        int seq = r.ReadInt32(), delay = r.ReadInt32();
+                        if (seq > peerArrived) { peerArrived = seq; peerArrivedDelay = delay; }
+                        break;
+                    }
                 case Msg.Snap: SoftResync.OnSnap(m.Body); break;
                 case Msg.Resync: OnRemoteResync(r); break;
                 case Msg.Hash: { int e = r.ReadInt32(); int f = r.ReadInt32(); DesyncCheck.OnRemote(e, f, r.ReadString()); break; }
                 case Msg.Ping: { long t = r.ReadInt64(); link.Send(Msg.Pong, Msg.Build(delegate(BinaryWriter w) { w.Write(t); })); break; }
                 case Msg.Pong:
                     {
-                        double rtt = clock.ElapsedMilliseconds - r.ReadInt64();
-                        rttAverage = rttAverage < 0 ? rtt : rttAverage * 0.7 + rtt * 0.3;
+                        long sentAt = r.ReadInt64();
+                        if (!pingOutstanding || sentAt != lastPing) break;
+                        pingOutstanding = false;
+                        long receivedAt = clock.ElapsedMilliseconds;
+                        if (lastRttAt >= 0 && receivedAt - lastRttAt > MaxScenePingAgeMs) recentRtt.Clear();
+                        lastRttAt = receivedAt;
+                        double rtt = receivedAt - sentAt;
+                        recentRtt.Add(rtt);
+                        if (IsHost && State == CoopState.Connected && AwaitingInitialPing)
+                        {
+                            initialRtts[initialRttCount++] = rtt;
+                            rttAverage = PadCodec.MedianRtt(initialRtts, initialRttCount);
+                            CoopPlugin.Log("Ping iniziale " + initialRttCount + "/" + initialRtts.Length + ": " + rtt + " ms");
+                            if (AwaitingInitialPing) SendPing();
+                        }
+                        else rttAverage = rttAverage < 0 ? rtt : rttAverage * 0.7 + rtt * 0.3;
                         PingMs = (int)Math.Round(rttAverage);
                         break;
                     }
@@ -257,7 +297,9 @@ namespace CupheadLanCoop
             Dictionary<string, string> theirs = new Dictionary<string, string>();
             for (int i = 0; i < n; i++) { string k = r.ReadString(); theirs[k] = r.ReadString(); }
             string reason = "";
-            if (protocol != Protocol || version != CoopPlugin.Version)
+            if (protocol != Protocol)
+                reason = L.M("version_diff", CoopPlugin.Version + " / protocol " + Protocol, version + " / protocol " + protocol);
+            else if (version != CoopPlugin.Version)
                 reason = L.M("version_diff", CoopPlugin.Version, version);
             else reason = CompareFingerprint(theirs);
             if (reason.Length > 0)
@@ -283,7 +325,17 @@ namespace CupheadLanCoop
             PeerName = name;
             welcomed = true;
             State = CoopState.Connected;
-            if (link != null) link.Send(Msg.Welcome, Msg.Build(delegate(BinaryWriter w) { w.Write(CoopPlugin.PlayerName); }));
+            PingMs = -1;
+            rttAverage = -1;
+            lastRttAt = -1;
+            recentRtt.Clear();
+            initialRttCount = 0;
+            peerAcceptedAt = clock.ElapsedMilliseconds;
+            if (link != null)
+            {
+                link.Send(Msg.Welcome, Msg.Build(delegate(BinaryWriter w) { w.Write(CoopPlugin.PlayerName); }));
+                SendPing();
+            }
             CoopPlugin.Log("Ospite accettato: " + name);
         }
 
@@ -380,10 +432,19 @@ namespace CupheadLanCoop
         // Host: the native slot screen chose a slot; start the session instead of the local game.
         public static void HostStart(int slot, bool mugman)
         {
+            if (AwaitingInitialPing)
+            {
+                hostWaitSlot = slot;
+                hostWaitMugman = mugman;
+                return;
+            }
+            hostWaitSlot = -1;
             StartInfo s = new StartInfo();
             s.Slot = slot; s.Mugman = mugman; s.Empty = IsSlotEmpty(slot);
             s.Seed = new System.Random().Next();
-            s.Delay = CoopPlugin.InputDelay > 0 ? CoopPlugin.InputDelay : PadCodec.DelayFromRtt(rttAverage < 0 ? 0 : rttAverage);
+            s.Delay = PadCodec.InitialDelay(CoopPlugin.InputDelay, rttAverage);
+            if (CoopPlugin.InputDelay <= 0 && rttAverage < 0)
+                CoopPlugin.Log("Ping iniziale non disponibile; uso un buffer di " + s.Delay + " frame.");
             s.Language = (int)Localization.language;
             s.Rotate = SettingsData.Data.rotateControlsWithCamera;
             s.Json = JsonUtility.ToJson(PlayerData.GetDataForSlot(slot));
@@ -411,6 +472,7 @@ namespace CupheadLanCoop
             if (discovery != null) { discovery.Stop(); discovery = null; }
             State = CoopState.InGame;
             seed = s.Seed; loadSeq = 0; resyncs = 0; peerArrived = -1; hardResyncEpoch = -1;
+            peerArrivedDelay = 0; nextSceneDelay = s.Delay;
             peerDataHash.Clear(); peerDataFix.Clear();
             DesyncCheck.Reset();
             ResetHubStatics();
@@ -605,6 +667,14 @@ namespace CupheadLanCoop
         {
             loadSeq++;
             int seq = loadSeq;
+            if (IsHost)
+            {
+                nextSceneDelay = Lockstep.Delay;
+                // Use samples from before the load and preserve the negotiated startup delay.
+                if (CoopPlugin.InputDelay <= 0 && Lockstep.Epoch > 0 && lastRttAt >= 0 &&
+                    clock.ElapsedMilliseconds - lastRttAt <= MaxScenePingAgeMs)
+                    nextSceneDelay = PadCodec.DelayForNextScene(Lockstep.Delay, recentRtt.Median());
+            }
             string json = JsonUtility.ToJson(PlayerData.Data);
             uint h = Fnv.Add(Fnv.Seed, json);
             string targetScene = SceneLoader.SceneName ?? "";
@@ -636,12 +706,20 @@ namespace CupheadLanCoop
         public static void ActivationBarrier(string scene)
         {
             int seq = loadSeq;
-            Send(Msg.Arrive, delegate(BinaryWriter w) { w.Write(seq); });
+            Send(Msg.Arrive, delegate(BinaryWriter w) { w.Write(seq); w.Write(IsHost ? nextSceneDelay : 0); });
             if (!Wait(delegate { return peerArrived >= seq; }, 120000, "caricamento del compagno")) return;
+            int delay = IsHost ? nextSceneDelay : peerArrivedDelay;
+            if (peerArrived != seq || delay < 1)
+            {
+                End(L.Join(L.M("internal"), "invalid scene input delay"));
+                return;
+            }
             if (SceneSync.ReseededFor != seq) CoopPlugin.Log("Attenzione: nessun Awake intercettato prima della barriera (seq " + seq + ")");
             SceneLoader.EndTransitionDelay = 0.6f;
             UnityEngine.Random.InitState(SeedFor(seq, 2));
-            Lockstep.Restart(seq);
+            if (delay != Lockstep.Delay)
+                CoopPlugin.Log("Buffer input: " + Lockstep.Delay + " -> " + delay + " frame, seq=" + seq + " ping=" + PingMs);
+            Lockstep.Restart(seq, delay);
             DesyncCheck.Reset();
             CoopPlugin.Log("Barriera superata: " + scene + " seq=" + seq);
         }

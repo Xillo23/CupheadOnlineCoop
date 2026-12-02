@@ -44,6 +44,25 @@ static class CoopTests
         // Delay from RTT.
         Check(PadCodec.DelayFromRtt(1) == 3 && PadCodec.DelayFromRtt(0) == 2, "delay lan");
         Check(PadCodec.DelayFromRtt(40) == 4 && PadCodec.DelayFromRtt(1000) == 8 && PadCodec.DelayFromRtt(double.NaN) == 2, "delay radmin/clamp");
+        Check(PadCodec.InitialDelay(0, 90) == 5 && PadCodec.InitialDelay(0, 150) == 7, "startup buffer uses measured round trip");
+        Check(PadCodec.InitialDelay(0, -1) == 6 && PadCodec.InitialDelay(4, -1) == 4, "startup buffer fallback and manual override");
+        double[] initialRtts = new double[] { 330, 94, 106 };
+        Check(PadCodec.InitialDelay(0, PadCodec.MedianRtt(initialRtts, 3)) == 6, "startup median avoids a single delayed sample");
+        Check(PadCodec.MedianRtt(new double[] { 110, 90, 0 }, 2) == 100, "startup deadline uses partial samples only");
+        Check(PadCodec.DelayForNextScene(3, 150) == 7, "scene buffer grows when RTT increases");
+        Check(PadCodec.DelayForNextScene(8, 20) == 7 && PadCodec.DelayForNextScene(3, 20) == 3, "scene buffer shrinks gradually");
+        Check(PadCodec.DelayForNextScene(6, -1) == 6, "scene buffer keeps its value without a usable RTT");
+        RecentRtt recentRtt = new RecentRtt();
+        foreach (double rtt in new double[] { 105, 800, 95, 110, 100 }) recentRtt.Add(rtt);
+        Check(recentRtt.Median() == 105 && PadCodec.DelayForNextScene(6, recentRtt.Median()) == 6,
+            "scene median ignores a single RTT spike");
+        foreach (double rtt in new double[] { 180, 190, 200 }) recentRtt.Add(rtt);
+        Check(recentRtt.Median() == 180 && PadCodec.DelayForNextScene(6, recentRtt.Median()) == 8,
+            "scene median evicts oldest samples and responds to sustained RTT increases");
+        recentRtt.Clear();
+        Check(recentRtt.Median() == -1, "cleared RTT window has no samples");
+        recentRtt.Add(43);
+        Check(recentRtt.Median() == 43, "cleared RTT window does not reuse an earlier connection's samples");
 
         // FNV is stable.
         Check(Fnv.Add(Fnv.Seed, "abc") == Fnv.Add(Fnv.Seed, "abc") && Fnv.Add(Fnv.Seed, "abc") != Fnv.Add(Fnv.Seed, "abd"), "fnv");
@@ -85,6 +104,22 @@ static class CoopTests
                 while (DateTime.UtcNow < until && server.Connected) { server.TryReceive(out dummy); Thread.Sleep(5); }
                 Check(!server.Connected, "close detected");
             }
+
+            NetLink sender = NetLink.Connect("127.0.0.1", 28199, 3000, out error);
+            NetLink receiver = null;
+            for (int i = 0; i < 200 && receiver == null; i++) { receiver = host.TryAccept(); Thread.Sleep(5); }
+            Check(sender != null && receiver != null, "accept queue limit test");
+            if (sender != null && receiver != null)
+            {
+                byte[] payload = new byte[12 * 1024 * 1024];
+                for (int i = 0; i < 3; i++) sender.Send(Msg.DataFix, payload);
+                DateTime until = DateTime.UtcNow.AddSeconds(5);
+                while (DateTime.UtcNow < until && (receiver.Connected || sender.Connected)) Thread.Sleep(5);
+                Check(!receiver.Connected && receiver.CloseReason.EndsWith("queue") && receiver.Pending == 0, "queue limit releases queued messages");
+                Check(!sender.Connected, "queue limit closes the TCP socket");
+            }
+            if (sender != null) sender.Close("test");
+            if (receiver != null) receiver.Close("test");
             host.Stop();
         }
 
@@ -134,6 +169,19 @@ static class CoopTests
         Check(DesyncClassifier.Classify(baseA, baseA, out fatalHp) == DesyncKind.None && !fatalHp, "desync none");
         Check(DesyncClassifier.Classify(baseA, softRng, out fatalHp) == DesyncKind.Soft && !fatalHp, "desync soft rng");
         Check(DesyncClassifier.Classify(baseA, softSm, out fatalHp) == DesyncKind.Soft && !fatalHp, "desync soft sm");
+        string tutorial = "f=6960 fx=6960 sc=scene_level_tutorial rng=f99ae707 p1=430bfffd,c3897f9e,hp3,sm00000000 p2=c3405564,c3897f9e,hp3,sm00000000";
+        string tutorialPeer = tutorial.Replace("430bfffd,c3897f9e", "430bfffd,c3897f9d");
+        Check(DesyncClassifier.Classify(tutorial, tutorialPeer, out fatalHp) == DesyncKind.None && !fatalHp, "tutorial position rounding needs no snapshot");
+        Check(DesyncClassifier.Classify(tutorial, tutorialPeer.Replace("rng=f99ae707", "rng=f99ae708"), out fatalHp) == DesyncKind.Soft, "rng mismatch still corrected with position rounding");
+        string moved = "f=60 fx=60 sc=scene_level_tutorial rng=f99ae707 p1=00000000,00000000,hp3,sm00000000 p2=-";
+        Check(DesyncClassifier.Classify(moved, moved.Replace("p1=00000000", "p1=3c23d70a"), out fatalHp) == DesyncKind.None && !fatalHp,
+            "0.01 world units are rounding noise");
+        Check(DesyncClassifier.Classify(moved, moved.Replace("p1=00000000", "p1=3f800000"), out fatalHp) == DesyncKind.Soft && !fatalHp,
+            "one world unit of position drift is soft");
+        Check(DesyncClassifier.Classify(moved, moved.Replace("p1=00000000", "p1=41c80000"), out fatalHp) == DesyncKind.Soft && !fatalHp,
+            "25 world units of position drift are still soft");
+        Check(DesyncClassifier.Classify(moved, moved.Replace("p1=00000000", "p1=41c80001"), out fatalHp) == DesyncKind.Hard && !fatalHp,
+            "position drift above 25 world units is structural");
         Check(DesyncClassifier.Classify(baseA, hardHpAlive, out fatalHp) == DesyncKind.Hard && !fatalHp, "desync hard hp alive");
         Check(DesyncClassifier.Classify(baseA, hardHpFatal, out fatalHp) == DesyncKind.Hard && fatalHp, "desync hard hp fatal");
         Check(DesyncClassifier.Classify(baseA, hardPos, out fatalHp) == DesyncKind.Hard && !fatalHp, "desync hard pos");

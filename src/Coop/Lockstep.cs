@@ -69,6 +69,7 @@ namespace CupheadLanCoop
             ClockFrames = 0;
             Active = true;
             Running = false;
+            LocalController.Reset();
             ResetBuffers();
         }
 
@@ -77,13 +78,15 @@ namespace CupheadLanCoop
             Active = false;
             Running = false;
             lock (remote) { remote.Clear(); }
+            LocalController.Reset();
             ResetBuffers();
         }
 
         // Called on both PCs at the same logical point (activation barrier).
-        public static void Restart(int epoch)
+        public static void Restart(int epoch, int delay)
         {
             Epoch = epoch;
+            Delay = delay;
             ResetBuffers();
             Running = true;
         }
@@ -100,6 +103,7 @@ namespace CupheadLanCoop
         static void ResetBuffers()
         {
             Frame = 0;
+            LastStallMs = 0;
             lock (remote)
             {
                 // Keep inputs of the current epoch: the peer may leave the barrier first and send them early.
@@ -179,7 +183,14 @@ namespace CupheadLanCoop
                 Pad p;
                 lock (remote)
                 {
-                    if (remote.TryGetValue(k, out p)) { remote.Remove(k); LastStallMs = (int)sw.ElapsedMilliseconds; return p; }
+                    if (remote.TryGetValue(k, out p)) remote.Remove(k);
+                }
+                if (p != null)
+                {
+                    LastStallMs = (int)sw.ElapsedMilliseconds;
+                    if (LastStallMs >= 1000)
+                        CoopPlugin.Log("Input ripreso dopo " + LastStallMs + " ms, epoch=" + Epoch + " frame=" + frame + " D=" + Delay);
+                    return p;
                 }
                 Session.Pump();
                 if (!Active || !Running) return Pad.Neutral(axisCount);

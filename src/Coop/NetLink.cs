@@ -32,17 +32,19 @@ namespace CupheadLanCoop
         public byte[] Body;
     }
 
-    // One TCP peer. Frames: [int32 length][byte type][body]. A background thread
-    // fills an unbounded queue (inputs are tiny); only a high safety limit applies.
+    // One TCP peer. Frames: [int32 length][byte type][body]. A background thread fills a bounded queue.
     public sealed class NetLink
     {
         public const int MaxFrame = 16 * 1024 * 1024;
         const int MaxQueued = 200000;
+        const int MaxQueuedBytes = 2 * MaxFrame;
+        const int SendTimeoutMs = 8000;
         readonly TcpClient client;
         readonly NetworkStream stream;
         readonly Queue<NetMessage> inbox = new Queue<NetMessage>();
         readonly object gate = new object(), sendGate = new object();
         volatile bool closed;
+        int queuedBytes;
         string closeReason = "";
         public readonly string Remote;
         public static Action<string> Log = delegate { };
@@ -51,6 +53,7 @@ namespace CupheadLanCoop
         {
             client = c;
             client.NoDelay = true;
+            client.SendTimeout = SendTimeoutMs;
             client.ReceiveBufferSize = 1 << 20;
             client.SendBufferSize = 1 << 20;
             stream = c.GetStream();
@@ -111,7 +114,12 @@ namespace CupheadLanCoop
         {
             lock (gate)
             {
-                if (inbox.Count > 0) { message = inbox.Dequeue(); return true; }
+                if (inbox.Count > 0)
+                {
+                    message = inbox.Dequeue();
+                    queuedBytes -= message.Body.Length;
+                    return true;
+                }
             }
             message = null;
             return false;
@@ -125,8 +133,8 @@ namespace CupheadLanCoop
                 closed = true;
                 closeReason = reason;
             }
-            Log("Link chiuso: " + reason);
             try { client.Close(); } catch { }
+            Log("Link chiuso: " + reason);
         }
 
         void ReceiveLoop()
@@ -147,9 +155,18 @@ namespace CupheadLanCoop
                     Buffer.BlockCopy(data, 1, m.Body, 0, len - 1);
                     lock (gate)
                     {
-                        if (inbox.Count >= MaxQueued) { closed = true; closeReason = "#conn_broken001equeue"; }
-                        else inbox.Enqueue(m);
+                        if (closed) return;
+                        if (inbox.Count < MaxQueued && queuedBytes + m.Body.Length <= MaxQueuedBytes)
+                        {
+                            inbox.Enqueue(m);
+                            queuedBytes += m.Body.Length;
+                            continue;
+                        }
+                        inbox.Clear();
+                        queuedBytes = 0;
                     }
+                    Close("#conn_broken001equeue");
+                    return;
                 }
             }
             catch (Exception ex)

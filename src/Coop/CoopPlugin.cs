@@ -62,7 +62,7 @@ namespace CupheadLanCoop
             DiscoveryPort = Config.Bind("Network", "DiscoveryPort", 28148, "UDP port used to find games on the local network / VPN.").Value;
             config = Config;
             upnpEntry = Config.Bind("Network", "UPnP", "ask", "Host: open the router port automatically so friends can join over the internet. ask = ask the first time | yes | no.");
-            InputDelay = Config.Bind("Network", "InputDelay", 0, "Input delay in frames. 0 = automatic from ping (2..8).").Value;
+            InputDelay = Config.Bind("Network", "InputDelay", 0, "Input delay in frames. 0 = automatic from ping at start and scene changes (2..8).").Value;
             string name = Config.Bind("General", "PlayerName", "", "Name shown to your partner. Empty = computer name.").Value;
             PlayerName = string.IsNullOrEmpty(name) ? Environment.MachineName : name;
             L.Forced = Config.Bind("General", "Language", "auto", "Mod text language: auto (= game language) | en | fr | it | de | es | es-419 | ko | ru | pl | pt-br | ja | zh").Value.Trim();
@@ -138,7 +138,7 @@ namespace CupheadLanCoop
 
         void Update()
         {
-            try { Session.Update(); CoopMenu.Tick(); }
+            try { Session.Update(); LocalController.Tick(); CoopMenu.Tick(); }
             catch (Exception ex) { Log("Errore Update: " + ex); }
             if (returnToTitle && !SceneLoader.CurrentlyLoading && !Lockstep.Active)
             {
@@ -252,7 +252,7 @@ namespace CupheadLanCoop
                 }
                 else Log("AutoCoppia: faccio da host");
             }
-            if (Session.IsHost && Session.PeerReady && !SceneLoader.CurrentlyLoading)
+            if (Session.IsHost && Session.PeerReady && !Session.HostWaiting && !SceneLoader.CurrentlyLoading)
             {
                 Log("AutoCoppia: avvio slot " + autoSlot);
                 Session.HostStart(autoSlot, false);

@@ -90,8 +90,55 @@ namespace CupheadLanCoop
         public static int DelayFromRtt(double rttMs)
         {
             if (double.IsNaN(rttMs) || rttMs < 0) rttMs = 0;
-            int d = (int)Math.Ceiling(rttMs / 2.0 / 16.7) + 2;
-            return d < 2 ? 2 : (d > 8 ? 8 : d);
+            return (int)Math.Min(8, Math.Ceiling(rttMs / 2.0 / 16.7) + 2);
+        }
+
+        public static int InitialDelay(int configuredFrames, double rttMs)
+        {
+            if (configuredFrames > 0) return configuredFrames;
+            if (double.IsNaN(rttMs) || rttMs < 0) return 6;
+            return DelayFromRtt(rttMs);
+        }
+
+        internal static double MedianRtt(double[] samples, int count)
+        {
+            if (count == 0) return -1;
+            Array.Sort(samples, 0, count);
+            return (samples[(count - 1) / 2] + samples[count / 2]) / 2;
+        }
+
+        internal static int DelayForNextScene(int currentFrames, double recentRttMs)
+        {
+            if (double.IsNaN(recentRttMs) || recentRttMs < 0) return currentFrames;
+            // Increase immediately when needed, but only remove one frame per transition.
+            return Math.Max(currentFrames - 1, DelayFromRtt(recentRttMs));
+        }
+    }
+
+    internal sealed class RecentRtt
+    {
+        readonly double[] samples = new double[5];
+        int next, count;
+
+        public void Add(double rtt)
+        {
+            samples[next] = rtt;
+            next = (next + 1) % samples.Length;
+            if (count < samples.Length) count++;
+        }
+
+        public void Clear()
+        {
+            next = 0;
+            count = 0;
+        }
+
+        public double Median()
+        {
+            // Sorting the ring itself would lose the order needed to evict the oldest RTT.
+            double[] sorted = new double[count];
+            Array.Copy(samples, sorted, count);
+            return PadCodec.MedianRtt(sorted, count);
         }
     }
 

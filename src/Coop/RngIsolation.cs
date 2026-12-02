@@ -18,19 +18,20 @@ namespace CupheadLanCoop
             "ScrollingSpriteSpawner",
             "FlyingBlimpLevelScrollingSpriteSpawnerBase",
             "BaronessLevelForegroundChange",
-            "RobotLevelScrollingSprite"
+            "RobotLevelScrollingSprite",
+            "EffectLayerRotationRandomizer"
         };
 
-        // Specific audio-clock coroutines on gameplay classes (wait on AudioManager.CheckIfPlaying, then call Random).
+        // Audio and visual coroutines on classes that also have gameplay logic.
         static readonly string[][] CosmeticCoroutines = {
             new string[] { "AbstractPlatformingLevelEnemy", "idle_audio_delayer_cr" },
             new string[] { "MausoleumLevelGhostBase", "idle_sound_cr" },
-            new string[] { "DicePalaceMainLevelKingDice", "kd_laugh_cr" }
+            new string[] { "DicePalaceMainLevelKingDice", "kd_laugh_cr" },
+            new string[] { "ForestPlatformingLevelMushroomProjectile", "trail_cr" }
         };
 
         static UnityEngine.Random.State cosmetic;
-        static bool initialized;
-        static int depth;
+        static bool initialized, inCosmetic;
 
         public static void Install(Harmony h, List<string> missing)
         {
@@ -62,6 +63,17 @@ namespace CupheadLanCoop
                 if (found == 0) missing.Add("isolamento Random " + pair[0] + "." + pair[1]);
                 else patched += found;
             }
+
+            Type[][] effectOverloads = {
+                new Type[] { typeof(UnityEngine.Vector3) },
+                new Type[] { typeof(UnityEngine.Vector3), typeof(UnityEngine.Vector3), typeof(bool) }
+            };
+            foreach (Type[] parameters in effectOverloads)
+            {
+                MethodInfo effect = AccessTools.DeclaredMethod(typeof(Effect), "Initialize", parameters);
+                if (effect == null) missing.Add("isolamento Random Effect.Initialize (" + parameters.Length + " args)");
+                else if (PatchMethod(h, effect, pre, fin, missing)) patched++;
+            }
             CoopPlugin.Log("Isolamento Random: " + patched + " metodi cosmetici/audio isolati");
         }
 
@@ -79,10 +91,19 @@ namespace CupheadLanCoop
             foreach (MethodInfo m in type.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
             {
                 if (m.IsAbstract || m.ContainsGenericParameters || m.GetMethodBody() == null || !UsesRandom(m)) continue;
-                try { h.Patch(m, pre, null, null, fin, null); count++; }
-                catch (Exception ex) { missing.Add("isolamento " + type.Name + "." + m.Name + ": " + ex.Message); }
+                if (PatchMethod(h, m, pre, fin, missing)) count++;
             }
             return count;
+        }
+
+        static bool PatchMethod(Harmony h, MethodInfo method, HarmonyMethod pre, HarmonyMethod fin, List<string> missing)
+        {
+            try { h.Patch(method, pre, null, null, fin, null); return true; }
+            catch (Exception ex)
+            {
+                missing.Add("isolamento " + method.DeclaringType.Name + "." + method.Name + ": " + ex.Message);
+                return false;
+            }
         }
 
         static bool UsesRandom(MethodInfo m)
@@ -104,22 +125,23 @@ namespace CupheadLanCoop
             return false;
         }
 
-        static void Pre(out UnityEngine.Random.State __state)
+        static void Pre(out UnityEngine.Random.State? __state)
         {
+            __state = null;
+            if (!Lockstep.Active || inCosmetic) return;
             __state = UnityEngine.Random.state;
-            if (depth++ == 0)
-            {
-                if (!initialized) { initialized = true; UnityEngine.Random.InitState(0x5EED); cosmetic = UnityEngine.Random.state; }
-                UnityEngine.Random.state = cosmetic;
-            }
+            if (!initialized) { initialized = true; UnityEngine.Random.InitState(0x5EED); cosmetic = UnityEngine.Random.state; }
+            UnityEngine.Random.state = cosmetic;
+            inCosmetic = true;
         }
 
-        static Exception Finalizer(Exception __exception, UnityEngine.Random.State __state)
+        static Exception Finalizer(Exception __exception, UnityEngine.Random.State? __state)
         {
-            if (depth > 0 && --depth == 0)
+            if (__state.HasValue)
             {
                 cosmetic = UnityEngine.Random.state;
-                UnityEngine.Random.state = __state;
+                UnityEngine.Random.state = __state.Value;
+                inCosmetic = false;
             }
             return __exception;
         }

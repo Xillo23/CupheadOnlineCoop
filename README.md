@@ -98,7 +98,7 @@ The mod creates `BepInEx\config\it.cupheadlan.coop.cfg` the first time the game 
 | `Network.UPnP` | `ask` | Open the router port automatically when hosting: `ask` (first time), `yes`, `no`. Also switchable in the menu (*INTERNET: ON/OFF*) |
 | `Network.TcpPort` | `28147` | Game port (same on both PCs) |
 | `Network.DiscoveryPort` | `28148` | UDP port for finding games on the network |
-| `Network.InputDelay` | `0` | Input delay in frames. `0` = automatic from ping |
+| `Network.InputDelay` | `0` | Host input buffer in frames. With `0`, the host measures ping at startup and can adjust the buffer at scene changes. Set a positive value to keep the buffer fixed. |
 
 ## Troubleshooting
 
