@@ -11,16 +11,17 @@ namespace CupheadLanCoop
     // Detail format: "f=1560 fx=1560 sc=scene_level_mouse rng=386b8384 p1=439f1556,c37f7899,hp3,sm41f9666c p2=..."
     public static class DesyncClassifier
     {
-        // The same position can differ by a few float steps across Unity runs.
+        // The same position or SuperMeter can differ by a few float32 ULPs across runs/collision orders.
+        // The smallest weapon hit in Cuphead adds 0.0775 SuperMeter (Spreadshot), far above 0.001f.
         const float PositionRoundingToleranceSq = 0.01f * 0.01f;
         const float HardPositionThresholdSq = 25f * 25f;
+        const float SuperMeterRoundingTolerance = 0.001f;
 
         sealed class PlayerSnap
         {
-            public bool Present;
-            public float X, Y;
+            public bool Present, HasSm;
+            public float X, Y, Sm;
             public int Hp = -1;
-            public string Sm = "";
         }
 
         sealed class Snap
@@ -58,7 +59,8 @@ namespace CupheadLanCoop
             float dx = a.X - b.X, dy = a.Y - b.Y;
             float distanceSq = dx * dx + dy * dy;
             if (float.IsNaN(distanceSq) || distanceSq > HardPositionThresholdSq) return DesyncKind.Hard;
-            return distanceSq > PositionRoundingToleranceSq || a.Sm != b.Sm ? DesyncKind.Soft : DesyncKind.None;
+            bool smMismatch = a.HasSm != b.HasSm || (a.HasSm && (float.IsNaN(a.Sm) || float.IsNaN(b.Sm) || Math.Abs(a.Sm - b.Sm) > SuperMeterRoundingTolerance));
+            return distanceSq > PositionRoundingToleranceSq || smMismatch ? DesyncKind.Soft : DesyncKind.None;
         }
 
         static Snap Parse(string detail)
@@ -87,7 +89,7 @@ namespace CupheadLanCoop
             for (int i = 2; i < parts.Length; i++)
             {
                 if (parts[i].StartsWith("hp")) int.TryParse(parts[i].Substring(2), out p.Hp);
-                else if (parts[i].StartsWith("sm")) p.Sm = parts[i].Substring(2);
+                else if (parts[i].StartsWith("sm")) { p.HasSm = true; p.Sm = HexToFloat(parts[i].Substring(2)); }
             }
             return p;
         }

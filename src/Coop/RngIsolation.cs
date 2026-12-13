@@ -20,7 +20,18 @@ namespace CupheadLanCoop
             "FlyingBlimpLevelScrollingSpriteSpawnerBase",
             "BaronessLevelForegroundChange",
             "EffectLayerRotationRandomizer",
-            "FlyingMermaidLevelSeahorseSpray"
+            "FlyingMermaidLevelSeahorseSpray",
+            "EffectRadius",
+            "UITextAnimator",
+            "UITMPAnimator",
+            "TrainLevelForegroundDynamicizer",
+            "TrainLevelPassenger",
+            "MapAudioTimerZone"
+        };
+
+        // Purely cosmetic methods on classes that also have gameplay/timing logic.
+        static readonly string[][] CosmeticMethods = {
+            new string[] { "LevelBossDeathExploder", "GetRandomPoint" }
         };
 
         // Audio and visual coroutines on classes that also have gameplay logic.
@@ -31,17 +42,42 @@ namespace CupheadLanCoop
             new string[] { "ForestPlatformingLevelMushroomProjectile", "trail_cr" },
             new string[] { "RobotLevelRobotBodyPart", "death_effects_cr" },
             new string[] { "DicePalaceRabbitLevelRabbit", "idle_voice_sfx_cr" },
-            new string[] { "DicePalaceMainLevelCard", "rising_hearts_cr" }
+            new string[] { "DicePalaceMainLevelCard", "rising_hearts_cr" },
+            new string[] { "TrainLevelPlatform", "spark_cr" },
+            new string[] { "BeeLevelBackground", "middle_cr" },
+            new string[] { "SallyStagePlayLevelBackgroundHandler", "flicker_cr" },
+            new string[] { "AbstractLevelWeapon", "shot_cooldown_cr" }
         };
 
-        static UnityEngine.Random.State cosmetic;
-        static bool initialized, inCosmetic;
+        // Camera shake coroutines use their own deterministic RNG stream (reseeded at every scene barrier)
+        // so camera position / bounds stay identical on both PCs without ever touching gameplay RNG or audio RNG.
+        static readonly string[] ShakeCoroutines = {
+            "falloffShake_cr",
+            "endlessShake_cr"
+        };
+
+        static UnityEngine.Random.State cosmetic, shake;
+        static bool initialized, inCosmetic, shakeInitialized, inShake;
+        static Type arrayExtType, enumUtilsType;
+
+        public static void ResetShakeRng(int seed)
+        {
+            UnityEngine.Random.State saved = UnityEngine.Random.state;
+            UnityEngine.Random.InitState(seed);
+            shake = UnityEngine.Random.state;
+            shakeInitialized = true;
+            UnityEngine.Random.state = saved;
+        }
 
         public static void Install(Harmony h, List<string> missing)
         {
             HarmonyMethod pre = new HarmonyMethod(typeof(RngIsolation).GetMethod("Pre", BindingFlags.Static | BindingFlags.NonPublic));
             HarmonyMethod fin = new HarmonyMethod(typeof(RngIsolation).GetMethod("Finalizer", BindingFlags.Static | BindingFlags.NonPublic));
+            HarmonyMethod shakePre = new HarmonyMethod(typeof(RngIsolation).GetMethod("ShakePre", BindingFlags.Static | BindingFlags.NonPublic));
+            HarmonyMethod shakeFin = new HarmonyMethod(typeof(RngIsolation).GetMethod("ShakeFinalizer", BindingFlags.Static | BindingFlags.NonPublic));
             Assembly asm = typeof(PlayerData).Assembly;
+            arrayExtType = asm.GetType("ArrayExtensions", false);
+            enumUtilsType = asm.GetType("EnumUtils", false);
             HashSet<MethodInfo> seen = new HashSet<MethodInfo>();
             int patched = 0;
 
@@ -73,6 +109,14 @@ namespace CupheadLanCoop
                     patched += PatchType(h, type, pre, fin, missing, seen);
             }
 
+            foreach (string[] pair in CosmeticMethods)
+            {
+                Type t = asm.GetType(pair[0], false);
+                MethodInfo m = t == null ? null : AccessTools.DeclaredMethod(t, pair[1]);
+                if (m == null) missing.Add("isolamento Random " + pair[0] + "." + pair[1]);
+                else if (seen.Add(m) && PatchMethod(h, m, pre, fin, missing)) patched++;
+            }
+
             foreach (string[] pair in CosmeticCoroutines)
             {
                 Type t = asm.GetType(pair[0], false);
@@ -87,6 +131,10 @@ namespace CupheadLanCoop
                 else patched += found;
             }
 
+            MethodInfo effectCreate = AccessTools.DeclaredMethod(typeof(Effect), "Create", new Type[] { typeof(UnityEngine.Vector3), typeof(UnityEngine.Vector3) });
+            if (effectCreate == null) missing.Add("isolamento Random Effect.Create(Vector3, Vector3)");
+            else if (seen.Add(effectCreate) && PatchMethod(h, effectCreate, pre, fin, missing)) patched++;
+
             Type[][] effectOverloads = {
                 new Type[] { typeof(UnityEngine.Vector3) },
                 new Type[] { typeof(UnityEngine.Vector3), typeof(UnityEngine.Vector3), typeof(bool) }
@@ -97,7 +145,20 @@ namespace CupheadLanCoop
                 if (effect == null) missing.Add("isolamento Random Effect.Initialize (" + parameters.Length + " args)");
                 else if (seen.Add(effect) && PatchMethod(h, effect, pre, fin, missing)) patched++;
             }
-            CoopPlugin.Log("Isolamento Random: " + patched + " metodi cosmetici/audio isolati");
+
+            int shakePatched = 0;
+            List<Type> camTypes = new List<Type>();
+            CollectTypes(typeof(AbstractCupheadGameCamera), camTypes);
+            foreach (string cname in ShakeCoroutines)
+            {
+                int found = 0;
+                foreach (Type type in camTypes)
+                    if (type.Name.IndexOf(cname, StringComparison.Ordinal) >= 0)
+                        found += PatchType(h, type, shakePre, shakeFin, missing, seen);
+                if (found == 0) missing.Add("isolamento Shake AbstractCupheadGameCamera." + cname);
+                else shakePatched += found;
+            }
+            CoopPlugin.Log("Isolamento Random: " + patched + " metodi cosmetici/audio + " + shakePatched + " shake isolati");
         }
 
         static bool HasDamageField(Type t)
@@ -151,7 +212,9 @@ namespace CupheadLanCoop
                     if (target == null) continue;
                     Type dt = target.DeclaringType;
                     if (dt == typeof(UnityEngine.Random) || dt == typeof(MathUtils) || dt == typeof(Rand) ||
-                        dt == typeof(MinMax) || dt == typeof(ListExtensions)) return true;
+                        dt == typeof(MinMax) || dt == typeof(ListExtensions) ||
+                        (arrayExtType != null && dt == arrayExtType) ||
+                        (enumUtilsType != null && dt == enumUtilsType)) return true;
                 }
                 catch { }
             }
@@ -175,6 +238,27 @@ namespace CupheadLanCoop
                 cosmetic = UnityEngine.Random.state;
                 UnityEngine.Random.state = __state.Value;
                 inCosmetic = false;
+            }
+            return __exception;
+        }
+
+        static void ShakePre(out UnityEngine.Random.State? __state)
+        {
+            __state = null;
+            if (!Lockstep.Active || inCosmetic || inShake) return;
+            __state = UnityEngine.Random.state;
+            if (!shakeInitialized) { shakeInitialized = true; UnityEngine.Random.InitState(0x54A4E); shake = UnityEngine.Random.state; }
+            UnityEngine.Random.state = shake;
+            inShake = true;
+        }
+
+        static Exception ShakeFinalizer(Exception __exception, UnityEngine.Random.State? __state)
+        {
+            if (__state.HasValue)
+            {
+                shake = UnityEngine.Random.state;
+                UnityEngine.Random.state = __state.Value;
+                inShake = false;
             }
             return __exception;
         }

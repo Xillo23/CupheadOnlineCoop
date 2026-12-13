@@ -29,6 +29,7 @@ namespace CupheadLanCoop
         static PropertyInfo pathEnemyCollider, pathEnemyRenderer;
         static readonly DetAudioWait audioWait = new DetAudioWait();
         static readonly Dictionary<string, float> audioClipLengths = new Dictionary<string, float>();
+        static readonly List<DamageReceiver> sortedReceivers = new List<DamageReceiver>();
 
         public static object WaitSeconds(float seconds)
         {
@@ -91,6 +92,47 @@ namespace CupheadLanCoop
             InstallWaitForSeconds(h, missing);
             InstallPathEnemyCollider(h, missing);
             InstallRobotMagnetAudio(h, missing);
+            InstallOverlapDamageReceivers(h, missing);
+        }
+
+        // AbstractProjectile.FindOverlapScreenDamageReceivers returns a HashSet<DamageReceiver> iterated by
+        // Unity InstanceID (which differs across PCs). Sorting deterministically keeps Chaser and Crackshot
+        // target tie-breaking identical on both PCs.
+        static void InstallOverlapDamageReceivers(Harmony h, List<string> missing)
+        {
+            MethodInfo m = AccessTools.Method(typeof(AbstractProjectile), "FindOverlapScreenDamageReceivers");
+            if (m == null) { missing.Add("AbstractProjectile.FindOverlapScreenDamageReceivers"); return; }
+            try
+            {
+                h.Patch(m, null, new HarmonyMethod(typeof(Determinism).GetMethod("SortOverlapReceiversPostfix", BindingFlags.Static | BindingFlags.NonPublic)), null, null, null);
+            }
+            catch (Exception ex) { missing.Add("FindOverlapScreenDamageReceivers (" + ex.Message + ")"); }
+        }
+
+        static void SortOverlapReceiversPostfix(ref IEnumerable<DamageReceiver> __result)
+        {
+            if (!Lockstep.Active || __result == null) return;
+            sortedReceivers.Clear();
+            foreach (DamageReceiver dr in __result)
+                if (dr != null) sortedReceivers.Add(dr);
+            if (sortedReceivers.Count > 1)
+                sortedReceivers.Sort(CompareDamageReceivers);
+            __result = sortedReceivers;
+        }
+
+        static int CompareDamageReceivers(DamageReceiver a, DamageReceiver b)
+        {
+            if (ReferenceEquals(a, b)) return 0;
+            if (a == null) return -1;
+            if (b == null) return 1;
+            Vector3 pa = a.transform.position, pb = b.transform.position;
+            int c = pa.x.CompareTo(pb.x);
+            if (c != 0) return c;
+            c = pa.y.CompareTo(pb.y);
+            if (c != 0) return c;
+            c = string.CompareOrdinal(a.gameObject.name, b.gameObject.name);
+            if (c != 0) return c;
+            return a.transform.GetSiblingIndex().CompareTo(b.transform.GetSiblingIndex());
         }
 
         static void InstallRobotMagnetAudio(Harmony h, List<string> missing)

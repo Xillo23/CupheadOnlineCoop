@@ -717,6 +717,7 @@ namespace CupheadLanCoop
             if (SceneSync.ReseededFor != seq) CoopPlugin.Log("Attenzione: nessun Awake intercettato prima della barriera (seq " + seq + ")");
             SceneLoader.EndTransitionDelay = 0.6f;
             UnityEngine.Random.InitState(SeedFor(seq, 2));
+            RngIsolation.ResetShakeRng(SeedFor(seq, 3));
             if (delay != Lockstep.Delay)
                 CoopPlugin.Log("Buffer input: " + Lockstep.Delay + " -> " + delay + " frame, seq=" + seq + " ping=" + PingMs);
             Lockstep.Restart(seq, delay);
@@ -750,18 +751,31 @@ namespace CupheadLanCoop
             Send(Msg.Hash, delegate(BinaryWriter w) { w.Write(epoch); w.Write(frame); w.Write(detail); });
         }
 
+        static bool IsLevelEnding()
+        {
+            try { return Level.Current != null && (Level.Won || Level.Current.Ending); }
+            catch { return false; }
+        }
+
         // A soft desync (RNG/super only) never reloads the level: the host raises a flag (executed on both
         // PCs in the same lockstep frame) and the guest copies the host's RNG state and super meters.
         public static void OnDesync()
         {
+            if (IsLevelEnding()) return;
             if (IsHost && !SoftResync.Pending) { SoftResync.Pending = true; Lockstep.LocalFlags |= Lockstep.FlagResync; }
         }
 
         // Sustained structural desync (diverged HP, positions, scene or fixed-steps): reload the scene
         // together instead of drifting into separate worlds and hitting the 8-second deadlock on death.
+        // Never reload once the level has already been won or is ending (e.g. post-Knockout explosions).
         public static void OnHardDesync()
         {
             if (!IsHost || State != CoopState.InGame || !Lockstep.Running || SceneLoader.CurrentlyLoading) return;
+            if (IsLevelEnding())
+            {
+                CoopPlugin.Log("Desync ignorato: livello gia concluso (Won=" + Level.Won + ")");
+                return;
+            }
             if (hardResyncEpoch == Lockstep.Epoch) return;
             hardResyncEpoch = Lockstep.Epoch;
             string scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;

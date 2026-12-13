@@ -169,6 +169,14 @@ static class CoopTests
         Check(DesyncClassifier.Classify(baseA, baseA, out fatalHp) == DesyncKind.None && !fatalHp, "desync none");
         Check(DesyncClassifier.Classify(baseA, softRng, out fatalHp) == DesyncKind.Soft && !fatalHp, "desync soft rng");
         Check(DesyncClassifier.Classify(baseA, softSm, out fatalHp) == DesyncKind.Soft && !fatalHp, "desync soft sm");
+        // 1-ULP float32 SuperMeter rounding (real 2-PC log: 0x4096cccd vs 0x4096cccc = 4.7125001 vs 4.7124996) needs no snapshot.
+        string trainSmA = "f=360 fx=360 sc=scene_level_train rng=788818e6 p1=c40baaa9,c3578e68,hp3,sm40590000 p2=c3e10000,c37cff5c,hp3,sm4096cccd";
+        string trainSmUlp = trainSmA.Replace("sm4096cccd", "sm4096cccc");
+        string trainSmSpreadHit = trainSmA.Replace("sm4096cccd", "sm40995c29"); // +0.0775 (1 Spreadshot hit)
+        string trainSmNan = trainSmA.Replace("sm4096cccd", "sm7fc00000");
+        Check(DesyncClassifier.Classify(trainSmA, trainSmUlp, out fatalHp) == DesyncKind.None && !fatalHp, "super meter 1-ULP rounding needs no snapshot");
+        Check(DesyncClassifier.Classify(trainSmA, trainSmSpreadHit, out fatalHp) == DesyncKind.Soft && !fatalHp, "super meter single Spreadshot hit is soft");
+        Check(DesyncClassifier.Classify(trainSmA, trainSmNan, out fatalHp) == DesyncKind.Soft && !fatalHp, "super meter NaN is soft");
         string tutorial = "f=6960 fx=6960 sc=scene_level_tutorial rng=f99ae707 p1=430bfffd,c3897f9e,hp3,sm00000000 p2=c3405564,c3897f9e,hp3,sm00000000";
         string tutorialPeer = tutorial.Replace("430bfffd,c3897f9e", "430bfffd,c3897f9d");
         Check(DesyncClassifier.Classify(tutorial, tutorialPeer, out fatalHp) == DesyncKind.None && !fatalHp, "tutorial position rounding needs no snapshot");
